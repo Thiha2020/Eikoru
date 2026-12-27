@@ -20,4 +20,10 @@ module.exports = {
   tempDir: path.join(ROOT, 'data', 'tmp'),
   maxUploadBytes: 20 * 1024 * 1024,
   sessionTtlMs: 8 * 60 * 60 * 1000,
+  driveSync: {
+    enabled: process.env.DRIVE_SYNC_ENABLED === '1',
+    source: process.env.DRIVE_SYNC_SOURCE || 'G:\\My Drive',
+    intervalMs: Math.max(5000, Number(process.env.DRIVE_SYNC_INTERVAL_MS) || 30000),
+    years: (process.env.DRIVE_SYNC_YEARS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  },
 };

@@ -8,6 +8,7 @@ const config = require('../config');
 const { db, transaction, isUniqueViolation } = require('../db');
 const { parseCode } = require('../lib/code');
 const storage = require('../lib/storage');
+const driveSync = require('../lib/driveSync');
 const { requireLogin } = require('../middleware/requireLogin');
 const { requireAdmin } = require('../middleware/requireAdmin');
 
@@ -54,6 +55,35 @@ function cleanText(value, max) {
 function escapeLike(text) {
   return text.replace(/[\\%_]/g, '\\$&');
 }
+
+// ---------- Drive sync ----------
+// Source path and years come from DRIVE_SYNC_* env vars only; the browser cannot set them.
+
+router.get('/drive-sync', (req, res) => {
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/start', (req, res) => {
+  driveSync.start();
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/stop', (req, res) => {
+  driveSync.stop();
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/sync-now', async (req, res, next) => {
+  if (driveSync.getStatus().syncing) {
+    return res.status(409).json({ error: 'Sync already running' });
+  }
+  try {
+    await driveSync.syncOnce();
+    res.json(driveSync.getStatus());
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ---------- Files ----------
 

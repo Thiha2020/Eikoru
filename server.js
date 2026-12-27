@@ -6,12 +6,14 @@ const multer = require('multer');
 const config = require('./config');
 const db = require('./db');
 const storage = require('./lib/storage');
+const driveSync = require('./lib/driveSync');
 const { SqliteSessionStore } = require('./lib/sessionStore');
 const { getActiveUser } = require('./middleware/requireLogin');
 
 db.migrate();
 db.seedAdmin();
 storage.ensureDirs();
+if (config.driveSync.enabled) driveSync.start();
 
 const app = express();
 const publicDir = path.join(__dirname, 'public');

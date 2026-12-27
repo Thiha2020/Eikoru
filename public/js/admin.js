@@ -229,4 +229,51 @@ $('#delete-selected').addEventListener('click', async () => {
     loadFiles().catch(alertError);
   }
 });
+
+// ---------- Drive sync ----------
+
+function renderDriveSync(data) {
+  const years = data.years && data.years.length ? data.years.join(', ') : 'all';
+  const lastRun = data.lastRunAt ? new Date(data.lastRunAt).toLocaleString() : 'never';
+  $('#drive-status').textContent =
+    `${data.running ? 'Running' : 'Stopped'}${data.syncing ? ' (syncing…)' : ''}` +
+    ` · Source: ${data.source} · Years: ${years} · Last run: ${lastRun} · Added last run: ${data.lastAdded}` +
+    (data.lastError ? ` · Last error: ${data.lastError}` : '');
+  $('#drive-toggle').textContent = data.running ? 'Stop' : 'Start';
+  $('#drive-sync-now').disabled = data.syncing;
+  $('#drive-logs').textContent = data.logs && data.logs.length
+    ? data.logs.map((l) => `${new Date(l.time).toLocaleTimeString()} ${l.msg}`).join('\n')
+    : 'No sync activity yet.';
+}
+
+async function loadDriveSync() {
+  renderDriveSync(await api('/api/admin/drive-sync'));
+}
+
+$('#drive-sync-now').addEventListener('click', async () => {
+  const errorLine = $('#drive-error');
+  errorLine.textContent = '';
+  try {
+    renderDriveSync(await api('/api/admin/drive-sync/sync-now', { method: 'POST' }));
+    loadFiles().catch(alertError);
+  } catch (err) {
+    errorLine.textContent = err.message;
+    loadDriveSync().catch(() => {});
+  }
+});
+
+$('#drive-toggle').addEventListener('click', async () => {
+  const errorLine = $('#drive-error');
+  errorLine.textContent = '';
+  try {
+    const action = $('#drive-toggle').textContent === 'Stop' ? 'stop' : 'start';
+    renderDriveSync(await api(`/api/admin/drive-sync/${action}`, { method: 'POST' }));
+  } catch (err) {
+    errorLine.textContent = err.message;
+  }
+});
+
+loadDriveSync().catch(alertError);
+setInterval(() => { loadDriveSync().catch(() => {}); }, 5000);
+
 loadFiles().catch(alertError);
