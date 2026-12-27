@@ -256,6 +256,7 @@ $('#drive-sync-now').addEventListener('click', async () => {
   try {
     renderDriveSync(await api('/api/admin/drive-sync/sync-now', { method: 'POST' }));
     loadFiles().catch(alertError);
+    loadUnregistered().catch(alertError);
   } catch (err) {
     errorLine.textContent = err.message;
     loadDriveSync().catch(() => {});
@@ -275,5 +276,49 @@ $('#drive-toggle').addEventListener('click', async () => {
 
 loadDriveSync().catch(alertError);
 setInterval(() => { loadDriveSync().catch(() => {}); }, 5000);
+
+// ---------- Unregistered files ----------
+
+async function loadUnregistered() {
+  const data = await api('/api/admin/unregistered-files');
+  $('#unregistered-body').innerHTML = data.items.length
+    ? data.items.map((f) => `
+        <tr>
+          <td>${escapeHtml(f.relPath)}</td>
+          <td>${formatBytes(f.size_bytes)}</td>
+          <td>${escapeHtml(f.reason)}</td>
+          <td>${escapeHtml(f.suggestedName || '-')}</td>
+          <td class="actions">
+            <button data-unreg-action="fix" data-rel="${escapeHtml(f.relPath)}" ${f.canFix ? '' : 'disabled'}>Fix</button>
+            <button data-unreg-action="delete" data-rel="${escapeHtml(f.relPath)}" class="danger">Delete</button>
+          </td>
+        </tr>`).join('')
+    : '<tr><td colspan="5">No unregistered files found</td></tr>';
+}
+
+$('#unregistered-refresh').addEventListener('click', () => { loadUnregistered().catch(alertError); });
+
+$('#unregistered-body').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-unreg-action]');
+  if (!button) return;
+  const relPath = button.dataset.rel;
+  const errorLine = $('#unregistered-error');
+  errorLine.textContent = '';
+  try {
+    if (button.dataset.unregAction === 'fix') {
+      const result = await api('/api/admin/unregistered-files/fix', { method: 'POST', body: { relPath } });
+      errorLine.textContent = `Fixed: registered as ${result.code}`;
+    } else if (button.dataset.unregAction === 'delete') {
+      if (!confirm(`Delete stray file ${relPath}? This cannot be undone.`)) return;
+      await api('/api/admin/unregistered-files', { method: 'DELETE', body: { relPath } });
+    }
+    await loadUnregistered();
+    loadFiles().catch(alertError);
+  } catch (err) {
+    errorLine.textContent = err.message;
+  }
+});
+
+loadUnregistered().catch(alertError);
 
 loadFiles().catch(alertError);

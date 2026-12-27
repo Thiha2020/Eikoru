@@ -19,6 +19,7 @@ const app = express();
 const publicDir = path.join(__dirname, 'public');
 
 app.disable('x-powered-by');
+app.set('trust proxy', 1); // Render sits behind a proxy; see real client IPs for rate limiting
 app.use(helmet());
 app.use(express.json({ limit: '10kb' }));
 app.use(express.urlencoded({ extended: false, limit: '10kb' }));
@@ -86,6 +87,6 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Something went wrong' });
 });
 
-app.listen(config.port, '127.0.0.1', () => {
-  console.log(`Image Vault running at http://localhost:${config.port}`);
+app.listen(config.port, '0.0.0.0', () => {
+  console.log(`Image Vault running at http://0.0.0.0:${config.port}`);
 });

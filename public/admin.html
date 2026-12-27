@@ -55,6 +55,15 @@
       </div>
       <p id="drive-error" class="error" role="alert"></p>
       <pre id="drive-logs"></pre>
+
+      <h2>Unregistered Files</h2>
+      <p>Files in <code>data/uploads/</code> with no database record. <strong>Fix</strong> renames to the suggested code name and registers it; <strong>Delete</strong> removes the stray file.</p>
+      <div class="row"><button type="button" id="unregistered-refresh">Refresh</button></div>
+      <p id="unregistered-error" class="error" role="alert"></p>
+      <table>
+        <thead><tr><th>File</th><th>Size</th><th>Reason</th><th>Suggested</th><th>Actions</th></tr></thead>
+        <tbody id="unregistered-body"></tbody>
+      </table>
     </section>
 
     <section data-panel="users" hidden>

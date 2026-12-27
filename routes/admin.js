@@ -1,4 +1,5 @@
 // Admin only: file management and user management.
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
@@ -55,6 +56,178 @@ function cleanText(value, max) {
 function escapeLike(text) {
   return text.replace(/[\\%_]/g, '\\$&');
 }
+
+// ---------- Unregistered files ----------
+// Files on disk under data/uploads/<year>/ with no database row: skipped by
+// sync/uploads because the name does not parse as a code, or never registered.
+
+const UNREG_YEAR_RE = /^(19|20)\d{2}$/;
+const UNREG_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const MYANMAR_DIGITS_RE = /[၀-၉]/g;
+
+function normalizeDigits(text) {
+  return String(text).replace(MYANMAR_DIGITS_RE, (ch) => String(ch.charCodeAt(0) - 0x1040));
+}
+
+function suggestFromStem(stem) {
+  const normalized = normalizeDigits(stem);
+  const direct = /(\d+)\s*-\s*((?:19|20)\d{2})/.exec(normalized);
+  if (direct) return parseCode(`${direct[1]}-${direct[2]}`);
+  // Fallback for junk between number and year, e.g. 255#-2026, 1100]-2026.
+  const num = /(\d+)/.exec(normalized);
+  const year = /((?:19|20)\d{2})/.exec(normalized);
+  return num && year ? parseCode(`${num[1]}-${year[1]}`) : null;
+}
+
+function sha256File(absPath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
+}
+
+function parseUnregisteredRelPath(raw) {
+  if (typeof raw !== 'string') return null;
+  const parts = raw.split('/');
+  if (parts.length !== 2) return null;
+  const [year, fileName] = parts;
+  if (!UNREG_YEAR_RE.test(year) || !fileName || fileName !== path.basename(fileName) || fileName.includes('\\')) {
+    return null;
+  }
+  try {
+    return { year, fileName, relPath: `${year}/${fileName}`, absPath: storage.absolutePathFor(`${year}/${fileName}`) };
+  } catch (_) {
+    return null;
+  }
+}
+
+function analyzeUnregistered(year, fileName) {
+  const relPath = `${year}/${fileName}`;
+  const absPath = storage.absolutePathFor(relPath);
+  const stat = fs.statSync(absPath);
+  const ext = path.extname(fileName).toLowerCase();
+  const stem = path.parse(fileName).name;
+  const parsed = parseCode(stem);
+  const candidate = parsed || suggestFromStem(stem);
+
+  const item = {
+    year, fileName, relPath, size_bytes: stat.size,
+    reason: '', suggestedName: null, suggestedCode: null, canFix: false, duplicateOf: null,
+  };
+  if (!candidate) {
+    item.reason = 'Name must look like <number>-<year> (e.g. 1-2026.jpg)';
+    return item;
+  }
+  item.suggestedCode = candidate.code;
+  item.suggestedName = `${candidate.code}${UNREG_IMAGE_EXTS.has(ext) ? ext : '.jpg'}`;
+
+  if (candidate.year !== Number(year)) {
+    item.reason = `Code year ${candidate.year} does not match folder ${year}`;
+    return item;
+  }
+  if (!UNREG_IMAGE_EXTS.has(ext)) {
+    item.reason = 'Not a JPEG, PNG or WebP image';
+    return item;
+  }
+
+  const existing = db.prepare('SELECT code, storage_path FROM files WHERE code = ?').get(candidate.code);
+  if (existing) {
+    const existingAbs = storage.absolutePathFor(existing.storage_path);
+    const isDuplicate = fs.existsSync(existingAbs)
+      && fs.statSync(existingAbs).size === stat.size
+      && sha256File(existingAbs) === sha256File(absPath);
+    if (isDuplicate) {
+      item.duplicateOf = existing.code;
+      item.reason = `Exact duplicate of registered ${existing.code}`;
+    } else {
+      item.reason = `Code ${candidate.code} already registered as ${existing.storage_path}`;
+    }
+    return item;
+  }
+
+  item.canFix = true;
+  item.reason = parsed ? 'Valid name but not registered' : 'Odd name';
+  return item;
+}
+
+function listUnregisteredFiles() {
+  if (!fs.existsSync(config.storageDir)) return [];
+  const registered = new Set(db.prepare('SELECT storage_path FROM files').all().map((r) => r.storage_path));
+  const items = [];
+  const years = fs.readdirSync(config.storageDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && UNREG_YEAR_RE.test(e.name))
+    .map((e) => e.name)
+    .sort();
+  for (const year of years) {
+    const dir = storage.absolutePathFor(year);
+    for (const fileName of fs.readdirSync(dir).sort()) {
+      const relPath = `${year}/${fileName}`;
+      if (registered.has(relPath)) continue;
+      if (!fs.statSync(path.join(dir, fileName)).isFile()) continue;
+      items.push(analyzeUnregistered(year, fileName));
+    }
+  }
+  return items;
+}
+
+router.get('/unregistered-files', (req, res) => {
+  res.json({ items: listUnregisteredFiles() });
+});
+
+router.post('/unregistered-files/fix', async (req, res, next) => {
+  const target = parseUnregisteredRelPath(req.body?.relPath);
+  if (!target) return res.status(400).json({ error: 'relPath must look like 2026/<file>' });
+  if (!fs.existsSync(target.absPath)) return res.status(404).json({ error: 'File not found' });
+  if (db.prepare('SELECT id FROM files WHERE storage_path = ?').get(target.relPath)) {
+    return res.status(409).json({ error: 'File is already registered' });
+  }
+  const item = analyzeUnregistered(target.year, target.fileName);
+  if (!item.canFix) return res.status(409).json({ error: `Cannot fix: ${item.reason}` });
+
+  const destRel = `${target.year}/${item.suggestedName}`;
+  const destAbs = storage.absolutePathFor(destRel);
+  if (destRel !== target.relPath && fs.existsSync(destAbs)) {
+    return res.status(409).json({ error: 'A file already exists at the suggested name' });
+  }
+
+  try {
+    const img = await storage.detectImage(target.absPath);
+    if (!img) return res.status(415).json({ error: 'Only JPEG, PNG or WebP images are allowed' });
+    const candidate = parseCode(item.suggestedCode);
+    let moved = false;
+    try {
+      transaction(() => {
+        db.prepare(`
+          INSERT INTO files (code, code_number, code_year, title, note, original_name,
+                             storage_path, mime_type, size_bytes, uploaded_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(candidate.code, candidate.number, candidate.year, null, null, target.fileName,
+          destRel, img.mime, fs.statSync(target.absPath).size, req.user.id);
+        if (destRel !== target.relPath) {
+          fs.renameSync(target.absPath, destAbs);
+          moved = true;
+        }
+      });
+    } catch (err) {
+      if (moved) { try { fs.renameSync(destAbs, target.absPath); } catch (_) { /* logged below */ } }
+      if (isUniqueViolation(err)) return res.status(409).json({ error: 'That code is already in use' });
+      throw err;
+    }
+    console.log(`Fixed unregistered file ${target.relPath} -> ${destRel}`);
+    res.json({ ok: true, code: candidate.code, relPath: destRel });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/unregistered-files', (req, res) => {
+  const target = parseUnregisteredRelPath(req.body?.relPath || req.query.relPath);
+  if (!target) return res.status(400).json({ error: 'relPath must look like 2026/<file>' });
+  if (db.prepare('SELECT id FROM files WHERE storage_path = ?').get(target.relPath)) {
+    return res.status(409).json({ error: 'Registered files must be deleted from the Files tab' });
+  }
+  if (!fs.existsSync(target.absPath)) return res.status(404).json({ error: 'File not found' });
+  fs.unlinkSync(target.absPath);
+  console.log(`Deleted unregistered file ${target.relPath}`);
+  res.json({ ok: true, relPath: target.relPath });
+});
 
 // ---------- Drive sync ----------
 // Source path and years come from DRIVE_SYNC_* env vars only; the browser cannot set them.
