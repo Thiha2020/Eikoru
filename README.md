@@ -1,2 +1,1 @@
-# Eikoru
-Eikoru: a private image store. Upload pictures with codes like 1-2026 and let approved users download them by code. Node.js, Express, SQLite.
+Eikoru is a self-hosted image vault for keeping pictures organized by code. Administrators upload JPEG, PNG, and WebP files, each named with a code such as 1-2026. Users log in and download any file by typing its code. The app includes an admin panel for managing files and accounts, login sessions, rate-limited lookups, and optional sync from a Google Drive folder. It runs on Node.js with Express and SQLite, and stores images on the local disk
