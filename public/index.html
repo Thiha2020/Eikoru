@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Image Vault — Download</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <span>Image Vault</span>
+    <button id="logout" type="button">Log out</button>
+  </header>
+  <main class="narrow">
+    <form id="lookup-form">
+      <label>Code
+        <input id="code" name="code" placeholder="e.g. 1-2026" autocomplete="off" required>
+      </label>
+      <button type="submit">Download</button>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+  <script src="/js/common.js"></script>
+  <script src="/js/user.js"></script>
+</body>
+</html>

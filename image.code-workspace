@@ -1,0 +1,29 @@
+{
+	"folders": [
+		{
+			"path": "D:/02_WORKSPACE/Projects/Budget database"
+		},
+		{
+			"path": "D:/02_WORKSPACE/Projects/image-vault"
+		},
+		{
+			"path": "D:/02_WORKSPACE/Projects/Programming"
+		}
+	],
+	"settings": {
+		"sqltools.connections": [
+			{
+				"ssh": "Disabled",
+				"previewLimit": 50,
+				"server": "localhost",
+				"port": 5432,
+				"driver": "PostgreSQL",
+				"name": "Postgres Local",
+				"database": "postgres",
+				"username": "postgres",
+				"password": ""
+			}
+		],
+		"liveServer.settings.multiRootWorkspaceName": "Programming"
+	}
+}
