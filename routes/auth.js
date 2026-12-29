@@ -1,6 +1,6 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const { db } = require('../db');
+const { getUserByUsername } = require('../db');
 const { requireLogin } = require('../middleware/requireLogin');
 const { loginByIp } = require('../middleware/rateLimits');
 
@@ -16,9 +16,7 @@ router.post('/login', loginByIp, async (req, res, next) => {
     // bcrypt only uses the first 72 bytes; reject longer input rather than silently truncate.
     const tooLong = Buffer.byteLength(password) > 72;
 
-    const user = username
-      ? db.prepare('SELECT * FROM users WHERE username = ?').get(username)
-      : undefined;
+    const user = username ? await getUserByUsername(username) : undefined;
 
     const passwordOk = await bcrypt.compare(password, user ? user.password_hash : DUMMY_HASH);
     if (!user || !user.is_active || !passwordOk || tooLong) {

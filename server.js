@@ -6,14 +6,17 @@ const multer = require('multer');
 const config = require('./config');
 const db = require('./db');
 const storage = require('./lib/storage');
-const driveSync = require('./lib/driveSync');
 const { SqliteSessionStore } = require('./lib/sessionStore');
 const { getActiveUser } = require('./middleware/requireLogin');
 
-db.migrate();
-db.seedAdmin();
-storage.ensureDirs();
-if (config.driveSync.enabled) driveSync.start();
+(async () => {
+  await db.migrate();
+  await storage.ensureBucket();
+  await db.seedAdmin();
+})().catch((err) => {
+  console.error('Startup failed:', err);
+  process.exit(1);
+});
 
 const app = express();
 const publicDir = path.join(__dirname, 'public');
@@ -51,21 +54,21 @@ app.get('/app.css', (req, res) => res.sendFile(path.join(publicDir, 'app.css')))
 app.use('/js', express.static(path.join(publicDir, 'js'), { index: false }));
 
 // Pages
-app.get('/login', (req, res) => {
-  const user = getActiveUser(req);
+app.get('/login', async (req, res) => {
+  const user = await getActiveUser(req);
   if (user) return res.redirect(user.role === 'admin' ? '/admin' : '/');
   res.sendFile(path.join(publicDir, 'login.html'));
 });
 
-app.get('/', (req, res) => {
-  const user = getActiveUser(req);
+app.get('/', async (req, res) => {
+  const user = await getActiveUser(req);
   if (!user) return res.redirect('/login');
   if (user.role === 'admin') return res.redirect('/admin');
   res.sendFile(path.join(publicDir, 'index.html'));
 });
 
-app.get('/admin', (req, res) => {
-  const user = getActiveUser(req);
+app.get('/admin', async (req, res) => {
+  const user = await getActiveUser(req);
   if (!user) return res.redirect('/login');
   if (user.role !== 'admin') return res.redirect('/');
   res.sendFile(path.join(publicDir, 'admin.html'));
