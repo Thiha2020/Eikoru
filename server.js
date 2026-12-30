@@ -6,13 +6,15 @@ const multer = require('multer');
 const config = require('./config');
 const db = require('./db');
 const storage = require('./lib/storage');
+const driveSync = require('./lib/driveSync');
 const { SqliteSessionStore } = require('./lib/sessionStore');
 const { getActiveUser } = require('./middleware/requireLogin');
 
 (async () => {
   await db.migrate();
-  await storage.ensureBucket();
+  await storage.ensureDirs();
   await db.seedAdmin();
+  if (config.driveSync.enabled) driveSync.start();
 })().catch((err) => {
   console.error('Startup failed:', err);
   process.exit(1);

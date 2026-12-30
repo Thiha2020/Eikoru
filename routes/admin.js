@@ -8,6 +8,7 @@ const config = require('../config');
 const { db, transaction, isUniqueViolation } = require('../db');
 const { parseCode } = require('../lib/code');
 const storage = require('../lib/storage');
+const driveSync = require('../lib/driveSync');
 const { requireLogin } = require('../middleware/requireLogin');
 const { requireAdmin } = require('../middleware/requireAdmin');
 
@@ -53,15 +54,17 @@ router.get('/files/:code', async (req, res) => {
   res.json(row);
 });
 
-// Admin download: no code lookup, no rate limit. Redirects to a signed URL.
+// Admin download: no code lookup, no rate limit. Streams file from local disk.
 router.get('/files/:code/download', async (req, res, next) => {
   const parsed = parseCode(req.params.code);
   if (!parsed) return res.status(400).json({ error: 'Code must look like 1-2026' });
   const row = await db.findByCode(parsed.code);
   if (!row) return res.status(404).json({ error: 'No file with that code' });
   try {
-    const url = await storage.signedDownloadUrl(row.storage_path, 300);
-    res.redirect(url);
+    res.setHeader('Content-Disposition', `attachment; filename="${parsed.code}${path.extname(row.storage_path)}"`);
+    res.setHeader('Content-Type', row.mime_type);
+    res.setHeader('Content-Length', row.size_bytes);
+    storage.streamFile(row.storage_path, res);
   } catch (err) {
     next(err);
   }
@@ -272,6 +275,34 @@ router.post('/files/delete-many', async (req, res, next) => {
   }
 
   res.json({ deleted: removed.length, not_removed_from_storage: notRemovedFromStorage });
+});
+
+// ---------- Drive sync ----------
+
+router.get('/drive-sync', (req, res) => {
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/start', (req, res) => {
+  driveSync.start();
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/stop', (req, res) => {
+  driveSync.stop();
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/sync-now', async (req, res, next) => {
+  if (driveSync.getStatus().syncing) {
+    return res.status(409).json({ error: 'Sync already running' });
+  }
+  try {
+    await driveSync.syncOnce();
+    res.json(driveSync.getStatus());
+  } catch (err) {
+    next(err);
+  }
 });
 
 // ---------- Users ----------
