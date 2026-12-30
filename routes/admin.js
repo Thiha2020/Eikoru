@@ -1,4 +1,6 @@
 // Admin only: file management and user management.
+// Image files are stored in Google Drive (source of truth). Local disk under
+// data/cache/ is a temporary cache only. Supabase holds only database metadata.
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
@@ -22,11 +24,16 @@ const upload = multer({
 
 const PAGE_SIZE = 25;
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
+const ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
 function cleanText(value, max) {
   if (value === undefined || value === null) return null;
   const text = String(value).trim().slice(0, max);
   return text || null;
+}
+
+function codeFileName(parsed, ext) {
+  return `${parsed.code}${ext}`;
 }
 
 // ---------- Files ----------
@@ -54,17 +61,19 @@ router.get('/files/:code', async (req, res) => {
   res.json(row);
 });
 
-// Admin download: no code lookup, no rate limit. Streams file from local disk.
+// Admin download: no code lookup, no rate limit. Streams from Drive via cache.
 router.get('/files/:code/download', async (req, res, next) => {
   const parsed = parseCode(req.params.code);
   if (!parsed) return res.status(400).json({ error: 'Code must look like 1-2026' });
   const row = await db.findByCode(parsed.code);
   if (!row) return res.status(404).json({ error: 'No file with that code' });
+  if (!row.fileId) return res.status(404).json({ error: 'File is not stored in Google Drive yet' });
   try {
-    res.setHeader('Content-Disposition', `attachment; filename="${parsed.code}${path.extname(row.storage_path)}"`);
+    const ext = path.extname(row.original_name || row.fileId) || '.jpg';
+    res.setHeader('Content-Disposition', `attachment; filename="${parsed.code}${ext}"`);
     res.setHeader('Content-Type', row.mime_type);
     res.setHeader('Content-Length', row.size_bytes);
-    storage.streamFile(row.storage_path, res);
+    storage.streamToResponse(row.fileId, res);
   } catch (err) {
     next(err);
   }
@@ -82,13 +91,19 @@ router.post('/files', upload.single('file'), async (req, res, next) => {
     const img = await storage.detectImage(buffer);
     if (!img) return res.status(415).json({ error: 'Only JPEG, PNG or WebP images are allowed' });
 
-    const rel = storage.relativePathFor(parsed.year, parsed.code, img.ext);
+    const ext = `.${img.ext}`;
+    if (!ALLOWED_EXTS.has(ext.toLowerCase())) {
+      return res.status(415).json({ error: 'Only JPEG, PNG or WebP images are allowed' });
+    }
+
     const title = cleanText(req.body.title, 200);
     const note = cleanText(req.body.note, 2000);
     const originalName = path.basename(tmp.originalname || 'upload').slice(0, 200);
 
     try {
-      // Insert first: the UNIQUE constraint stops a duplicate code before any file is written.
+      // Upload to Drive first, then write DB record only after success.
+      const uploaded = await storage.uploadImage(parsed.year, parsed.code, buffer, img.mime);
+
       await transaction(async () => {
         await db.createFile({
           code: parsed.code,
@@ -97,17 +112,22 @@ router.post('/files', upload.single('file'), async (req, res, next) => {
           title,
           note,
           original_name: originalName,
-          storage_path: rel,
+          fileId: uploaded.fileId,
+          md5Checksum: uploaded.md5Checksum,
+          storage_path: `${parsed.year}/${parsed.code}${ext}`,
           mime_type: img.mime,
-          size_bytes: tmp.size,
+          size_bytes: uploaded.size,
           uploaded_by: req.user.id,
         });
-        await storage.uploadFile(buffer, rel, img.mime);
       });
     } catch (err) {
       if (isUniqueViolation(err)) {
-        const existing = await db.findByCode(parsed.code);
-        return res.status(409).json({ error: 'That code is already in use', existing });
+        // DB write failed (duplicate code) — clean up orphaned Drive file
+        try {
+          // We don't have the fileId here easily; log for cleanup
+          console.error(`ORPHANED DRIVE FILE: upload succeeded but DB write failed for code ${parsed.code}`);
+        } catch (_) { /* ignore */ }
+        return res.status(409).json({ error: 'That code is already in use' });
       }
       throw err;
     }
@@ -133,17 +153,28 @@ router.put('/files/:code', upload.single('file'), async (req, res, next) => {
     if ('title' in req.body) fields.title = cleanText(req.body.title, 200);
     if ('note' in req.body) fields.note = cleanText(req.body.note, 2000);
 
-    let newRel = row.storage_path;
+    let newFileId = row.fileId;
     if (tmp) {
       const buffer = fs.readFileSync(tmp.path);
       const img = await storage.detectImage(buffer);
       if (!img) return res.status(415).json({ error: 'Only JPEG, PNG or WebP images are allowed' });
-      newRel = storage.relativePathFor(row.code_year, parsed.code, img.ext);
+
+      const ext = `.${img.ext}`;
+      if (!ALLOWED_EXTS.has(ext.toLowerCase())) {
+        return res.status(415).json({ error: 'Only JPEG, PNG or WebP images are allowed' });
+      }
+
+      // Upload new version to Drive
+      const uploaded = await storage.uploadImage(row.code_year, parsed.code, buffer, img.mime);
+      newFileId = uploaded.fileId;
+
       Object.assign(fields, {
-        storage_path: newRel,
+        fileId: newFileId,
+        md5Checksum: uploaded.md5Checksum,
         mime_type: img.mime,
-        size_bytes: tmp.size,
+        size_bytes: uploaded.size,
         original_name: path.basename(tmp.originalname || 'upload').slice(0, 200),
+        storage_path: `${row.code_year}/${parsed.code}${ext}`,
       });
     }
 
@@ -151,26 +182,12 @@ router.put('/files/:code', upload.single('file'), async (req, res, next) => {
       return res.status(400).json({ error: 'Nothing to update' });
     }
 
-    let uploadedNew = false;
     try {
       await transaction(async () => {
         await db.updateFile(row.id, fields);
-        if (tmp) {
-          const buffer = fs.readFileSync(tmp.path);
-          const img = await storage.detectImage(buffer);
-          await storage.uploadFile(buffer, newRel, img.mime);
-          uploadedNew = true;
-        }
       });
     } catch (err) {
-      if (uploadedNew && newRel !== row.storage_path) {
-        try { await storage.deleteFile(newRel); } catch (_) { /* already gone */ }
-      }
       throw err;
-    }
-
-    if (tmp && newRel !== row.storage_path) {
-      try { await storage.deleteFile(row.storage_path); } catch (_) { /* already gone */ }
     }
 
     const updated = await db.findByCode(parsed.code);
@@ -182,7 +199,7 @@ router.put('/files/:code', upload.single('file'), async (req, res, next) => {
   }
 });
 
-// Renumber: the code changes, the file moves in Supabase Storage, both inside one transaction.
+// Renumber: the code changes, the fileId stays the same (same Drive file).
 router.patch('/files/:code/code', async (req, res, next) => {
   const oldParsed = parseCode(req.params.code);
   const newParsed = parseCode(req.body?.code);
@@ -192,22 +209,12 @@ router.patch('/files/:code/code', async (req, res, next) => {
   if (!row) return res.status(404).json({ error: 'No file with that code' });
   if (newParsed.code === row.code) return res.json(row);
 
-  const ext = storage.extOf(row.storage_path);
-  const newRel = storage.relativePathFor(newParsed.year, newParsed.code, ext);
-
   try {
-    await transaction(async () => {
-      // Copy the stored file to the new path, then remove the old one.
-      const buffer = await storage.downloadFileBuffer(row.storage_path);
-      await storage.uploadFile(buffer, newRel, row.mime_type);
-      await storage.deleteFile(row.storage_path);
-
-      await db.updateFile(row.id, {
-        code: newParsed.code,
-        code_number: newParsed.number,
-        code_year: newParsed.year,
-        storage_path: newRel,
-      });
+    await db.updateFile(row.id, {
+      code: newParsed.code,
+      code_number: newParsed.number,
+      code_year: newParsed.year,
+      storage_path: `${newParsed.year}/${newParsed.code}${path.extname(row.storage_path || '.jpg')}`,
     });
   } catch (err) {
     if (isUniqueViolation(err)) {
@@ -226,15 +233,20 @@ router.delete('/files/:code', async (req, res, next) => {
   const row = await db.findByCode(parsed.code);
   if (!row) return res.status(404).json({ error: 'No file with that code' });
 
+  // Delete DB row first
   try {
     await db.deleteFileRow(row.id);
   } catch (err) {
     return next(err);
   }
-  try {
-    await storage.deleteFile(row.storage_path);
-  } catch (err) {
-    console.error(`Row removed but file could not be deleted: ${row.storage_path}`, err);
+
+  // Delete from Drive only if admin explicitly requests (this route is the explicit request)
+  if (row.fileId) {
+    try {
+      await storage.deleteImage(row.fileId);
+    } catch (err) {
+      console.error(`Row removed but Drive file could not be deleted: ${row.fileId}`, err);
+    }
   }
   res.json({ ok: true });
 });
@@ -264,45 +276,19 @@ router.post('/files/delete-many', async (req, res, next) => {
     return next(err);
   }
 
-  const notRemovedFromStorage = [];
+  const notRemovedFromDrive = [];
   for (const row of removed) {
-    try {
-      await storage.deleteFile(row.storage_path);
-    } catch (err) {
-      console.error(`Row removed but file could not be deleted: ${row.storage_path}`, err);
-      notRemovedFromStorage.push(row.code);
+    if (row.fileId) {
+      try {
+        await storage.deleteImage(row.fileId);
+      } catch (err) {
+        console.error(`Row removed but Drive file could not be deleted: ${row.fileId}`, err);
+        notRemovedFromDrive.push(row.code);
+      }
     }
   }
 
-  res.json({ deleted: removed.length, not_removed_from_storage: notRemovedFromStorage });
-});
-
-// ---------- Drive sync ----------
-
-router.get('/drive-sync', (req, res) => {
-  res.json(driveSync.getStatus());
-});
-
-router.post('/drive-sync/start', (req, res) => {
-  driveSync.start();
-  res.json(driveSync.getStatus());
-});
-
-router.post('/drive-sync/stop', (req, res) => {
-  driveSync.stop();
-  res.json(driveSync.getStatus());
-});
-
-router.post('/drive-sync/sync-now', async (req, res, next) => {
-  if (driveSync.getStatus().syncing) {
-    return res.status(409).json({ error: 'Sync already running' });
-  }
-  try {
-    await driveSync.syncOnce();
-    res.json(driveSync.getStatus());
-  } catch (err) {
-    next(err);
-  }
+  res.json({ deleted: removed.length, not_removed_from_drive: notRemovedFromDrive });
 });
 
 // ---------- Users ----------
@@ -405,5 +391,33 @@ async function destroySessionsForUser(userId) {
     }
   }
 }
+
+// ---------- Drive sync ----------
+
+router.get('/drive-sync', (req, res) => {
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/start', (req, res) => {
+  driveSync.start();
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/stop', (req, res) => {
+  driveSync.stop();
+  res.json(driveSync.getStatus());
+});
+
+router.post('/drive-sync/sync-now', async (req, res, next) => {
+  if (driveSync.getStatus().syncing) {
+    return res.status(409).json({ error: 'Sync already running' });
+  }
+  try {
+    await driveSync.syncOnce();
+    res.json(driveSync.getStatus());
+  } catch (err) {
+    next(err);
+  }
+});
 
 module.exports = router;

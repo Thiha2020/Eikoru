@@ -1,3 +1,6 @@
 node_modules/
 .env
-data/
+data/cache/
+data/uploads/
+service-account.json
+*.log

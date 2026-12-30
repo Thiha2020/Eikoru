@@ -1,9 +1,6 @@
 -- Run this entire script in the Supabase SQL Editor before the first app start.
 -- It creates the tables used by Image Vault.
 
--- Enable UUID extension if needed (not strictly required here).
--- create extension if not exists "uuid-ossp";
-
 CREATE TABLE IF NOT EXISTS users (
   id            SERIAL PRIMARY KEY,
   username      TEXT    NOT NULL UNIQUE,
@@ -21,7 +18,9 @@ CREATE TABLE IF NOT EXISTS files (
   title         TEXT,
   note          TEXT,
   original_name TEXT    NOT NULL,
-  storage_path  TEXT    NOT NULL UNIQUE,
+  file_id       TEXT    UNIQUE,               -- Google Drive fileId (primary storage)
+  md5_checksum  TEXT,                          -- MD5 checksum for integrity verification
+  storage_path  TEXT,                          -- Logical path (year/code.ext), for reference only
   mime_type     TEXT    NOT NULL,
   size_bytes    INTEGER NOT NULL,
   uploaded_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -30,6 +29,7 @@ CREATE TABLE IF NOT EXISTS files (
 );
 
 CREATE INDEX IF NOT EXISTS idx_files_year_number ON files(code_year, code_number);
+CREATE INDEX IF NOT EXISTS idx_files_file_id ON files(file_id);
 
 CREATE TABLE IF NOT EXISTS sessions (
   sid        TEXT PRIMARY KEY,

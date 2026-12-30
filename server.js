@@ -12,7 +12,7 @@ const { getActiveUser } = require('./middleware/requireLogin');
 
 (async () => {
   await db.migrate();
-  await storage.ensureDirs();
+  await storage.init();
   await db.seedAdmin();
   if (config.driveSync.enabled) driveSync.start();
 })().catch((err) => {

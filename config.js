@@ -14,14 +14,15 @@ module.exports = {
   adminPassword: process.env.ADMIN_PASSWORD || '',
   supabaseUrl: requireEnv('SUPABASE_URL'),
   supabaseServiceKey: requireEnv('SUPABASE_SERVICE_KEY'),
-  // Image files are stored in the Google Drive local mirror folder
-  storageDir: process.env.STORAGE_DIR || 'I:\\Other computers\\License Photo\\TTP-PC',
+  // Google Drive primary storage
+  googleServiceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
+  googleDriveRootFolderId: process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '',
+  cacheMaxMb: Number(process.env.CACHE_MAX_MB) || 1000,
   maxUploadBytes: 20 * 1024 * 1024,
   sessionTtlMs: 8 * 60 * 60 * 1000,
   driveSync: {
     enabled: process.env.DRIVE_SYNC_ENABLED === '1',
-    source: process.env.DRIVE_SYNC_SOURCE || 'I:\\Other computers\\License Photo\\TTP-PC',
-    intervalMs: Math.max(5000, Number(process.env.DRIVE_SYNC_INTERVAL_MS) || 30000),
     years: (process.env.DRIVE_SYNC_YEARS || '').split(',').map((s) => s.trim()).filter(Boolean),
+    intervalMs: Math.max(5000, Number(process.env.DRIVE_SYNC_INTERVAL_MS) || 30000),
   },
 };

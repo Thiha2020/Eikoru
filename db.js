@@ -8,11 +8,12 @@ const supabase = createClient(config.supabaseUrl, config.supabaseServiceKey);
 // Schema
 // ---------------------------------------------------------------------------
 // Run the SQL in SUPABASE_SCHEMA.sql in the Supabase SQL Editor before the
-// first start. Supabase's REST client cannot run arbitrary CREATE TABLE
-// statements, so the tables must exist already.
+// first start. Supabase's REST client cannot run arbitrary ALTER TABLE
+// statements, so the tables and columns must exist already.
 
 async function migrate() {
   console.log('Database tables are expected to exist already (created via Supabase SQL Editor).');
+  console.log('Ensure files table has: fileId (TEXT UNIQUE), md5Checksum (TEXT) columns.');
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +112,9 @@ function toFileRow(row) {
     title: row.title,
     note: row.note,
     original_name: row.original_name,
-    storage_path: row.storage_path,
+    fileId: row.file_id || null,
+    md5Checksum: row.md5_checksum || null,
+    storage_path: row.storage_path || null,
     mime_type: row.mime_type,
     size_bytes: row.size_bytes,
     uploaded_by: row.uploaded_by,
@@ -125,6 +128,15 @@ async function findByCode(code) {
     .from('files')
     .select('*')
     .eq('code', code)
+    .maybeSingle();
+  return data ? toFileRow(data) : null;
+}
+
+async function findByFileId(fileId) {
+  const { data } = await supabase
+    .from('files')
+    .select('*')
+    .eq('file_id', fileId)
     .maybeSingle();
   return data ? toFileRow(data) : null;
 }
@@ -153,9 +165,24 @@ async function listFiles({ q, year, page, pageSize }) {
 }
 
 async function createFile(fileData) {
+  const insertData = {
+    code: fileData.code,
+    code_number: fileData.code_number,
+    code_year: fileData.code_year,
+    title: fileData.title,
+    note: fileData.note,
+    original_name: fileData.original_name,
+    mime_type: fileData.mime_type,
+    size_bytes: fileData.size_bytes,
+    uploaded_by: fileData.uploaded_by,
+  };
+  if (fileData.fileId) insertData.file_id = fileData.fileId;
+  if (fileData.md5Checksum) insertData.md5_checksum = fileData.md5Checksum;
+  if (fileData.storage_path) insertData.storage_path = fileData.storage_path;
+
   const { data, error } = await supabase
     .from('files')
-    .insert(fileData)
+    .insert(insertData)
     .select()
     .single();
   if (error) throw error;
@@ -163,9 +190,14 @@ async function createFile(fileData) {
 }
 
 async function updateFile(id, updates) {
+  const dbUpdates = { ...updates, updated_at: new Date().toISOString() };
+  if (updates.fileId) dbUpdates.file_id = updates.fileId;
+  if (updates.md5Checksum) dbUpdates.md5_checksum = updates.md5Checksum;
+  if (updates.storage_path) dbUpdates.storage_path = updates.storage_path;
+
   const { data, error } = await supabase
     .from('files')
-    .update({ ...updates, updated_at: new Date().toISOString() })
+    .update(dbUpdates)
     .eq('id', id)
     .select()
     .single();
@@ -178,13 +210,8 @@ async function deleteFileRow(id) {
   if (error) throw error;
 }
 
-async function getFileStoragePath(code) {
-  const { data } = await supabase
-    .from('files')
-    .select('storage_path')
-    .eq('code', code)
-    .maybeSingle();
-  return data ? data.storage_path : null;
+async function getFileByCode(code) {
+  return await findByCode(code);
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +236,7 @@ async function transaction(fn) {
 }
 
 function isUniqueViolation(err) {
-  return err && typeof err.message === 'string' && err.message.includes('duplicate key');
+  return err && typeof err.message === 'string' && (err.message.includes('duplicate key') || err.message.includes('Already Exists'));
 }
 
 module.exports = {
@@ -223,11 +250,12 @@ module.exports = {
   listUsers,
   countActiveAdmins,
   findByCode,
+  findByFileId,
   listFiles,
   createFile,
   updateFile,
   deleteFileRow,
-  getFileStoragePath,
+  getFileByCode,
   getAllSessions,
   deleteSession,
   transaction,
@@ -235,11 +263,15 @@ module.exports = {
   // Backward-compat wrapper so routes can use db.listFiles(), db.findByCode(), etc.
   db: {
     findByCode,
+    findByFileId,
     listFiles,
     createFile,
     updateFile,
     deleteFileRow,
-    getFileStoragePath,
+    getFileStoragePath: async (code) => {
+      const row = await findByCode(code);
+      return row ? row.fileId : null;
+    },
     getUserByUsername,
     getUserById,
     createUser,
